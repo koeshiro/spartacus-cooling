@@ -96,13 +96,48 @@ def _cpu_freq_ghz():
     return sum(values) / len(values) / 1e6 if values else None
 
 
-def _gpu_busy():
-    """GPU load in percent from the DRM device (amdgpu, i915, xe expose it)."""
-    for path in sorted(glob.glob("/sys/class/drm/card[0-9]*/device/gpu_busy_percent")):
-        value = _read_int(path)
-        if value is not None:
-            return value
-    return None
+def _card_entries():
+    """[{pci, busy, temp, fan}] of every card that reports gpu_busy_percent.
+
+    `pci` is the PCI address from the device link — the stable identifier for
+    the settings (card0/card1 numbering and hwmon numbering are not)."""
+    entries = []
+    for device in sorted(glob.glob("/sys/class/drm/card[0-9]*/device")):
+        busy = _read_int(os.path.join(device, "gpu_busy_percent"))
+        if busy is None:
+            continue                    # connectors and writeback nodes have no card behind them
+        temp = fan = None
+        for hw in sorted(glob.glob(os.path.join(device, "hwmon", "hwmon*"))):
+            value = _read_int(os.path.join(hw, "temp1_input"))
+            temp = value / 1000 if value is not None else None
+            fan = _read_int(os.path.join(hw, "fan1_input"))
+            if temp is not None or fan is not None:
+                break
+        entries.append({"pci": os.path.basename(os.path.realpath(device)),
+                        "busy": busy, "temp": temp, "fan": fan})
+    return entries
+
+
+def gpu_cards():
+    """The GPU cards of this machine for the settings list."""
+    return _card_entries()
+
+
+def _gpu_stats(pci=None):
+    """(load %, temperature °C, fan rpm) of the chosen GPU card.
+
+    With `auto` (None) the busiest card wins — a machine can have a processor
+    iGPU and a discrete one, and the panel should follow the card that does
+    the work; a fan breaks the tie while both idle. A card picked by its PCI
+    address that is absent right now (replug, boot change) falls back to the
+    busiest one."""
+    entries = _card_entries()
+    chosen = next((entry for entry in entries if entry["pci"] == pci), None)
+    if chosen is None:
+        chosen = max(entries, key=lambda e: (e["busy"], 1 if e["fan"] else 0), default=None)
+    if chosen is None:
+        return None, None, None
+    return chosen["busy"], chosen["temp"], chosen["fan"]
 
 
 def human_rate(rate):
@@ -118,7 +153,8 @@ def human_rate(rate):
 class Sampler:
     """Rates need two samples, so the first sample has none."""
 
-    def __init__(self):
+    def __init__(self, gpu_card="auto"):
+        self.gpu_card = gpu_card            # which card the panel follows: "auto" or a PCI address
         self.last_time = time.monotonic()
         self.last_cpu = _cpu_times()
         self.last_net = _net_bytes()
@@ -139,12 +175,9 @@ class Sampler:
         cpu_chip = chips.get("k10temp") or chips.get("coretemp") or {}
         stats["cpu_temp"] = next((value for key, (_, value) in cpu_chip.items() if "temp" in key), None)
         stats["cpu_freq"] = _cpu_freq_ghz()
-        gpu_chip = next((c for name, c in chips.items() if name in ("amdgpu", "nouveau")), {})
-        stats["gpu_usage"] = _gpu_busy()
-        stats["gpu_temp"] = gpu_chip.get("temp1", (None, None))[1]
-        stats["gpu_fan"] = gpu_chip.get("fan1", (None, None))[1]
+        stats["gpu_usage"], stats["gpu_temp"], stats["gpu_fan"] = _gpu_stats(self.gpu_card)
         # board and CPU fans; the GPU fan is shown under the GPU gauge already
-        stats["fans"] = [(label, value) for chip in chips.values() if chip is not gpu_chip
+        stats["fans"] = [(label, value) for name, chip in chips.items() if name not in ("amdgpu", "nouveau")
                          for key, (label, value) in chip.items() if "fan" in key]
         stats["volts"] = _voltages()
         stats["mem_total"] = stats["mem_used"] = None
@@ -257,9 +290,9 @@ def zen_command(stats):
     )
 
 
-def samples(interval=1.0):
+def samples(interval=1.0, gpu_card="auto"):
     """Yields (stats, interval) at a steady rate until interrupted."""
-    sampler = Sampler()
+    sampler = Sampler(gpu_card=gpu_card)
     while True:
         start = time.monotonic()
         yield sampler.sample(), interval

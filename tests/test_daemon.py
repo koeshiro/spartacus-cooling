@@ -1,5 +1,6 @@
 """The daemon's HTTP API on a fake screen, driven through the real client."""
 import contextlib
+import glob
 import http.client
 import io
 import json
@@ -412,6 +413,48 @@ def run_checks(tmp):
             sensors["pump"], sensors["fans"] = (2583, 100), []
             check("device page: gets the pump's speed from the hub",
                   dashboard.zen_command(sensors)[25:27], (2583).to_bytes(2, "little"))     # ninth value: pump_rpm
+
+            # -- two GPU cards: the picked or busiest one is shown, the rest are ignored ----
+            real_glob = dashboard.glob               # the module: restore it, not its .glob function
+            gpu_root = os.path.join(tmp, "drm")
+            for card, pci, busy, temps in (("card1", "0000:c5:00.0", "87", {"temp1_input": "61000", "fan1_input": "1200"}),
+                                           ("card2", "0000:0f:00.0", "0", {"temp1_input": "41000"})):
+                device = os.path.join(gpu_root, pci)
+                hwmon = os.path.join(device, "hwmon", "hwmon" + pci.split(":")[1])
+                os.makedirs(hwmon)
+                with open(os.path.join(device, "gpu_busy_percent"), "w") as f:
+                    f.write(busy)
+                for name, value in temps.items():
+                    with open(os.path.join(hwmon, name), "w") as f:
+                        f.write(value)
+                os.makedirs(os.path.join(gpu_root, card))
+                os.symlink(os.path.join("..", pci), os.path.join(gpu_root, card, "device"))
+            class _FakeDrm:
+                @staticmethod
+                def glob(pattern, *a, **k):                      # the drm tree points at the fake,
+                    module = real_glob
+                    return module.glob(pattern.replace("/sys/class/drm", gpu_root), *a, **k) \
+                        if pattern.startswith("/sys/class/drm") else module.glob(pattern, *a, **k)
+            dashboard.glob = _FakeDrm
+            try:
+                sampler = dashboard.Sampler(gpu_card="0000:c5:00.0")
+                stats = sampler.sample()
+                check("gpu: the picked card is shown with its own readings",
+                      (stats["gpu_usage"], stats["gpu_temp"], stats["gpu_fan"]), (87, 61.0, 1200))
+                sampler.gpu_card = "auto"
+                check("gpu: auto follows the busiest card", sampler.sample()["gpu_usage"], 87)
+                sampler.gpu_card = "1111:22:33.4"
+                check("gpu: a card that is gone falls back to the busiest", sampler.sample()["gpu_usage"], 87)
+                check("gpu: the daemon lists both cards for the picker", [c["pci"] for c in r.status()["gpu_cards"]],
+                      ["0000:c5:00.0", "0000:0f:00.0"])
+                r.cli.set_settings(gpu_card="0000:0f:00.0")
+                check("gpu: the choice is saved", settings.load()["gpu_card"], "0000:0f:00.0")
+                check("gpu: the sampler follows the choice without a restart", r.daemon.sampler.gpu_card, "0000:0f:00.0")
+                status, _, _ = raw(r.port, "POST", "/api/settings", '{"gpu_card": "nope"}', {"Content-Type": "application/json"})
+                check("gpu: a bad address is refused", status, 400)
+                r.cli.set_settings(gpu_card="auto")
+            finally:
+                dashboard.glob = real_glob
 
             controller.status = {"state": "busy"}
             real_path = cooling.STATUS_PATH

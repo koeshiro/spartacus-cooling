@@ -161,9 +161,14 @@ class Window(Adw.ApplicationWindow):
         self.interval.connect("notify::value", self._changed(lambda: {"interval": self.interval.get_value()}))
         self.quality = spin_row("Качество", "JPEG: выше — красивее, но больше данных", 30, 100, 1, suffix="%")
         self.quality.connect("notify::value", self._changed(lambda: {"quality": int(self.quality.get_value())}))
+        self.gpu = combo_row("Видеокарта", "Какую карту показывать: авто — самая загруженная", ["Автоматически"])
+        self.gpu.connect("notify::selected", self._gpu_selected)
+        self.gpu_choices = [("auto", "Автоматически")]    # (value in the settings, label); kept in sync with the row
+        self.gpu_value = "auto"
         monitor = Adw.PreferencesGroup(title="Монитор")
         monitor.add(self.interval)
         monitor.add(self.quality)
+        monitor.add(self.gpu)
 
         self.picture_row = Adw.ActionRow(title="Файл", subtitle="Не выбран")
         choose = Gtk.Button(label="Выбрать…", valign=Gtk.Align.CENTER)
@@ -293,7 +298,39 @@ class Window(Adw.ApplicationWindow):
             self.picture.set_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(frame)))
         self.picture.set_visible(status["frame"])
         self.note.set_visible(not status["frame"])
+        self._apply_gpu_cards(status.get("gpu_cards"))
         self._apply_cooling(status.get("cooling"), status["service"].get("monitor"))
+
+    def _apply_gpu_cards(self, cards):
+        """The card list for the picker: PCI addresses and what each card is doing right now,
+        so the two cards can be told apart (one is the processor's, one is discrete)."""
+        found = [("auto", "Автоматически")] + [(card["pci"], self._gpu_label(card)) for card in cards or []]
+        if [value for value, _ in found] == [value for value, _ in self.gpu_choices]:
+            return                                  # nothing new: do not reset the row while it is open
+        self.gpu_choices = found
+        model = Gtk.StringList.new([label for _, label in found])
+        self.syncing = True
+        try:
+            self.gpu.set_model(model)
+            select(self.gpu, next((i for i, (value, _label) in enumerate(found) if value == self.gpu_value), 0))
+        finally:
+            self.syncing = False
+
+    @staticmethod
+    def _gpu_label(card):
+        done = card["pci"]
+        if card.get("busy") is not None:
+            done += f" · {card['busy']} %"
+        if card.get("temp") is not None:
+            done += f" · {card['temp']:.0f} °C"
+        return done
+
+    def _gpu_selected(self, _row, _param):
+        if not self.syncing and selected(self.gpu) < len(self.gpu_choices):
+            value = self.gpu_choices[selected(self.gpu)][0]
+            if value != self.gpu_value:
+                self.link.call(lambda c, value=value: c.set_settings(gpu_card=value),
+                               lambda _r: None, self._show_error)
 
     def _apply_cooling(self, status, monitor):
         """The cooler's readings. Straight from the hub while it is under control; while the old
@@ -341,6 +378,9 @@ class Window(Adw.ApplicationWindow):
             self.quality.set_value(s["quality"])
             select(self.fit, FITS.index(s["fit"]))
             select(self.rotate, settings.TURNS.index(s["rotate"]))
+            self.gpu_value = s["gpu_card"]
+            select(self.gpu, next((i for i, (value, _label) in enumerate(self.gpu_choices)
+                                   if value == self.gpu_value), 0))
             self.text_size.set_value(s["text"]["size"])
             self.picture_row.set_subtitle(os.path.basename(s["picture"]) or "Не выбран")
             self.picture_row.set_tooltip_text(s["picture"] or None)

@@ -114,15 +114,23 @@ def cmd_text(args):
 
 
 def cmd_dashboard(args):
+    gpu_card = args.gpu_card
+    if gpu_card not in (None, "auto"):
+        try:
+            gpu_card = settings.check("gpu_card", gpu_card)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
     if args.save:                              # preview without a device: what the panel will get
-        sampler = dashboard.Sampler()
+        sampler = dashboard.Sampler(gpu_card=gpu_card or settings.load()["gpu_card"])
         sampler.sample()
         render.turn(dashboard.draw(sampler.sample()), args.rotate).save(args.save)
         print(f"wrote {args.save}")
         return 0
     daemon = _daemon()
     if daemon:
-        changes = {key: value for key, value in (("interval", args.interval), ("quality", args.quality))
+        changes = {key: value for key, value in (("interval", args.interval), ("quality", args.quality),
+                                                 ("gpu_card", gpu_card))
                    if value is not None}
         if args.rotate_explicit:
             changes["rotate"] = args.rotate
@@ -131,8 +139,9 @@ def cmd_dashboard(args):
         return 0
     args.interval = args.interval if args.interval is not None else 1.0
     args.quality = args.quality if args.quality is not None else 85
+    gpu_card = gpu_card or settings.load()["gpu_card"]
     _run_stream(args, ((render.encode_jpeg(dashboard.draw(stats), args.quality, args.rotate), interval)
-                       for stats, interval in dashboard.samples(args.interval)))
+                       for stats, interval in dashboard.samples(args.interval, gpu_card=gpu_card)))
     return 0
 
 
@@ -323,6 +332,8 @@ def build_parser():
     _device_args(p)
     p.add_argument("--interval", type=float, help="seconds between refreshes (default 1)")
     p.add_argument("--quality", type=int, help="JPEG quality of the monitor (default 85)")
+    p.add_argument("--gpu-card", metavar="AUTO|PCI", help="which card the panel shows: 'auto' = the busiest, "
+                   "or a PCI address like 0000:13:00.0 (default: the saved setting)")
     p.add_argument("--save", metavar="FILE", help="render one frame to a PNG file and exit (no device needed)")
     p.add_argument("--zen-on-exit", action="store_true")
     p.set_defaults(run=cmd_dashboard)

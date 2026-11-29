@@ -50,6 +50,7 @@ PAGE = r"""<!doctype html>
   <div class="row" id="dashboard" hidden>
    <label>Обновление раз в <input id="interval" type="number" min="0.2" max="60" step="0.5"> с</label>
    <label>Качество <input id="quality" type="number" min="30" max="100"> %</label>
+   <label>Видеокарта <select id="gpu-card"><option value="auto">Автоматически</option></select></label>
   </div>
   <div class="row" id="picture" hidden>
    <input id="file" type="file" accept="image/*">
@@ -96,6 +97,7 @@ const CHANNELS = [['pump', 'Помпа'], ['aio', 'Вентиляторы AIO'],
 let seen = -1;            // frame number currently shown
 let formAt = 0;           // when the form fields were last synced
 let cooling = null;       // the last answer of /api/cooling
+let gpuCards = '';        // PCI addresses of the last card list shown in the picker
 
 async function api(path, body, raw) {
   const init = raw ? {method: 'POST', body}
@@ -122,6 +124,7 @@ function syncForm(s, mode) {
   set($('interval'), s.interval); set($('quality'), s.quality); set($('fit'), s.fit);
   set($('rotate'), s.rotate); set($('size'), s.text.size);
   set($('title'), s.text.title); set($('lines'), s.text.lines.join('\n'));
+  set($('gpu-card'), s.gpu_card);
   $('sensors').checked = mode === 'sensors';
   $('autostart-label').hidden = !s.service.installed;
   $('autostart').checked = !!s.service.enabled;
@@ -210,6 +213,15 @@ async function refresh() {
       $('note').hidden = false; $('note').textContent = 'Это рисует само устройство';
     }
     showPane(s.mode);
+    const cards = (s.gpu_cards || []).map(c =>
+      ({pci: c.pci, label: c.pci + (c.busy !== undefined ? ' · ' + c.busy + ' %' : '') + (c.temp ? ' · ' + Math.round(c.temp) + ' °C' : '')}));
+    const ids = cards.map(c => c.pci).join(',');
+    if (ids !== gpuCards) {
+      gpuCards = ids;
+      $('gpu-card').innerHTML = '<option value="auto">Автоматически</option>' +
+        cards.map(c => `<option value="${c.pci}">${c.label}</option>`).join('');
+      formAt = 0;                                   // re-sync the picker with the saved choice
+    }
     if (performance.now() >= formAt) {
       formAt = performance.now() + 3000;
       syncForm({...await api('/api/settings'), service: s.service}, s.mode);
@@ -227,6 +239,7 @@ document.querySelectorAll('.modes button').forEach(b => b.onclick = () => report
 $('sensors').onchange = () => report(api('/api/mode', {mode: $('sensors').checked ? 'sensors' : 'zen'}));
 $('interval').onchange = () => report(api('/api/settings', {interval: parseFloat($('interval').value)}));
 $('quality').onchange = () => report(api('/api/settings', {quality: parseInt($('quality').value)}));
+$('gpu-card').onchange = () => report(api('/api/settings', {gpu_card: $('gpu-card').value}));
 $('fit').onchange = () => report(api('/api/settings', {fit: $('fit').value}));
 $('rotate').onchange = () => report(api('/api/settings', {rotate: parseInt($('rotate').value)}));
 $('autostart').onchange = () => report(api('/api/autostart', {enabled: $('autostart').checked}));

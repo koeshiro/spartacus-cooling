@@ -50,6 +50,7 @@ class Daemon:
         self._service_state = {}
         self.controller = controller(self.config["cooling"]) if controller else None
         self.retire_monitor = retire_monitor or service.retire_cooling_monitor
+        self.sampler = dashboard.Sampler(self.config["gpu_card"])
 
     # -- life cycle -----------------------------------------------------------
     def start(self):
@@ -81,7 +82,7 @@ class Daemon:
 
     # -- the worker: keeps the screen current -----------------------------------
     def _run(self):
-        sampler = dashboard.Sampler()
+        sampler = self.sampler
         sampler.sample()                           # rates need a second sample
         retry_at = 0.0
         while not self.stop.is_set():
@@ -205,6 +206,8 @@ class Daemon:
                 with Image.open(self.config["picture"]) as image:
                     self.still = render.fit(image, changes["fit"])
             self.config = settings.update(**changes)
+            if "gpu_card" in changes:
+                self.sampler.gpu_card = changes["gpu_card"]
             if "cooling" in changes and self.controller:
                 self.controller.configure(self.config["cooling"])
             self._kick()
@@ -260,6 +263,7 @@ class Daemon:
                 "error": self.last_error,
                 "service": service_state,
                 "cooling": self._cooling(),
+                "gpu_cards": dashboard.gpu_cards(),      # for the card picker in the window and the page
             }
 
     def _service_state_now(self):

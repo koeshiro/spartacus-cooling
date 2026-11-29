@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import re
 
 from . import cooling
 
@@ -20,6 +21,7 @@ DEFAULTS = {
     "mode": "dashboard",     # what the daemon shows first
     "picture": "",           # picture file for mode "picture"
     "text": {"title": "", "lines": [], "size": 28},
+    "gpu_card": "auto",      # the card the monitor shows: "auto" = the busiest, or a PCI address
     "cooling": cooling.DEFAULTS,       # pump and fan duties of the hub; off until switched on
 }
 
@@ -57,6 +59,12 @@ def check(key, value):
         if not isinstance(value, str) or len(value) > 4096:
             raise ValueError("picture must be a file path")
         return value
+    if key == "gpu_card":
+        if value == "auto":
+            return value
+        if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", value.lower()):
+            return value.lower()
+        raise ValueError("gpu_card must be 'auto' or a PCI address like 0000:13:00.0")
     if key == "text":
         if not isinstance(value, dict):
             raise ValueError("text must be an object with title, lines and size")
