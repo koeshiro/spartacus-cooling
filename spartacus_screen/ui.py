@@ -318,7 +318,7 @@ class Window(Adw.ApplicationWindow):
 
     @staticmethod
     def _gpu_label(card):
-        done = card["pci"]
+        done = card.get("name") or card["pci"]          # a readable name, or the address as a fallback
         if card.get("busy") is not None:
             done += f" · {card['busy']} %"
         if card.get("temp") is not None:

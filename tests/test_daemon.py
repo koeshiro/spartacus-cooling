@@ -415,6 +415,22 @@ def run_checks(tmp):
                   dashboard.zen_command(sensors)[25:27], (2583).to_bytes(2, "little"))     # ninth value: pump_rpm
 
             # -- two GPU cards: the picked or busiest one is shown, the rest are ignored ----
+            check("gpu: an lspci line becomes a readable name",
+                  dashboard._tidy_lspci("03:00.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc. [AMD/ATI] "
+                                        "Navi 48 [Radeon AI PRO R9700] [1002:7551] (rev c0)"),
+                  "AMD Radeon AI PRO R9700 (Navi 48)")
+            check("gpu: the iGPU keeps its chip name",
+                  dashboard._tidy_lspci("7b:00.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc. [AMD/ATI] "
+                                        "Granite Ridge [Radeon Graphics] [1002:13c0] (rev c1)"),
+                  "AMD Radeon Graphics (Granite Ridge)")
+            check("gpu: another vendor passes through",
+                  dashboard._tidy_lspci("01:00.0 VGA compatible controller [0300]: NVIDIA Corporation AD103 "
+                                        "[GeForce RTX 4080] [10de:2704] (rev a1)"),
+                  "NVIDIA GeForce RTX 4080 (AD103)")
+            check("gpu: a name without a bracket is kept",
+                  dashboard._tidy_lspci("05:00.0 Display controller [0380]: ASPEED Technology Inc. AST2500 [1a03:2500]"),
+                  "ASPEED Technology Inc. AST2500")
+            check("gpu: no name stays nameless", dashboard._tidy_lspci(""), None)
             real_glob = dashboard.glob               # the module: restore it, not its .glob function
             gpu_root = os.path.join(tmp, "drm")
             for card, pci, busy, temps in (("card1", "0000:c5:00.0", "87", {"temp1_input": "61000", "fan1_input": "1200"}),

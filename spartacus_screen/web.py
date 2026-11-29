@@ -213,8 +213,10 @@ async function refresh() {
       $('note').hidden = false; $('note').textContent = 'Это рисует само устройство';
     }
     showPane(s.mode);
-    const cards = (s.gpu_cards || []).map(c =>
-      ({pci: c.pci, label: c.pci + (c.busy !== undefined ? ' · ' + c.busy + ' %' : '') + (c.temp ? ' · ' + Math.round(c.temp) + ' °C' : '')}));
+    const cards = (s.gpu_cards || []).map(c => {
+      const name = c.name || c.pci;
+      return {pci: c.pci, label: name + (c.busy !== undefined ? ' · ' + c.busy + ' %' : '') + (c.temp ? ' · ' + Math.round(c.temp) + ' °C' : '')};
+    });
     const ids = cards.map(c => c.pci).join(',');
     if (ids !== gpuCards) {
       gpuCards = ids;

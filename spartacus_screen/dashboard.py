@@ -4,6 +4,8 @@ Reads only /proc and /sys, so it needs no sensor or GPU tools installed.
 """
 import glob
 import os
+import re
+import subprocess
 import time
 
 from PIL import Image, ImageDraw
@@ -96,8 +98,48 @@ def _cpu_freq_ghz():
     return sum(values) / len(values) / 1e6 if values else None
 
 
+_GPU_NAMES = {}                     # PCI address -> display name; lspci is slow, so ask once
+
+
+def _tidy_lspci(line):
+    """An lspci line becomes a readable name: the marketing name first, the chip in brackets.
+
+    "03:00.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc. [AMD/ATI]
+     Navi 48 [Radeon AI PRO R9700] [1002:7551] (rev c0)"  ->  "AMD Radeon AI PRO R9700 (Navi 48)"
+    """
+    _, _, tail = line.partition(": ")
+    if not tail:
+        return None
+    tail = re.sub(r"\s*\[[0-9a-fA-F]{4}:[0-9a-fA-F]{4}\]", "", tail)        # PCI id
+    tail = re.sub(r"\s*\(rev [0-9a-fA-F.]+\)", "", tail)                    # revision
+    for long, short in (("Advanced Micro Devices, Inc. [AMD/ATI]", "AMD"),
+                        ("Advanced Micro Devices, Inc.", "AMD"),
+                        ("NVIDIA Corporation", "NVIDIA"), ("Intel Corporation", "Intel")):
+        if tail.startswith(long):
+            tail = short + tail[len(long):]
+            break
+    model = re.fullmatch(r"(.*?) \[(.+?)\]", tail.strip())
+    if model:
+        head, bracket = model.group(1).strip(), model.group(2).strip()
+        vendor, _, chip = head.partition(" ")
+        return f"{vendor} {bracket}" + (f" ({chip})" if chip else "")
+    return tail.strip() or None
+
+
+def _gpu_name(pci):
+    """The card's name from lspci's database ("AMD Radeon …"), or None if it is unknown."""
+    if pci not in _GPU_NAMES:
+        try:
+            line = subprocess.run(["lspci", "-s", pci], capture_output=True, text=True,
+                                  timeout=3).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            line = ""
+        _GPU_NAMES[pci] = _tidy_lspci(line)
+    return _GPU_NAMES[pci]
+
+
 def _card_entries():
-    """[{pci, busy, temp, fan}] of every card that reports gpu_busy_percent.
+    """[{pci, name, busy, temp, fan}] of every card that reports gpu_busy_percent.
 
     `pci` is the PCI address from the device link — the stable identifier for
     the settings (card0/card1 numbering and hwmon numbering are not)."""
@@ -113,8 +155,8 @@ def _card_entries():
             fan = _read_int(os.path.join(hw, "fan1_input"))
             if temp is not None or fan is not None:
                 break
-        entries.append({"pci": os.path.basename(os.path.realpath(device)),
-                        "busy": busy, "temp": temp, "fan": fan})
+        pci = os.path.basename(os.path.realpath(device))
+        entries.append({"pci": pci, "name": _gpu_name(pci), "busy": busy, "temp": temp, "fan": fan})
     return entries
 
 
