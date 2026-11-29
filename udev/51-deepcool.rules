@@ -1,0 +1,6 @@
+# DeepCool USB devices: SPARTACUS 360 screen (3633:0027), its fan/RGB hub
+# "SPARTACUS Linker" (3633:002d) and other DeepCool gadgets.
+# libusb and hidapi need write access to the device nodes, which are root-only
+# by default. uaccess grants it to the user at the desktop, plugdev to members.
+SUBSYSTEM=="usb", ATTRS{idVendor}=="3633", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3633", MODE="0660", GROUP="plugdev", TAG+="uaccess"

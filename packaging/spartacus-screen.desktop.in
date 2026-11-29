@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SPARTACUS Screen
+Name[ru]=Экран SPARTACUS
+Comment=Control the DeepCool SPARTACUS screen
+Comment[ru]=Управление экраном DeepCool SPARTACUS
+Exec=@EXEC@ ui
+Icon=@ICON@
+Terminal=false
+Categories=System;HardwareSettings;Settings;
+StartupWMClass=@APP_ID@

@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Which header of the board's fan chip is the one with the radiator fans? (stage 2b)
+#
+#     sudo ~/.local/share/spartacus-screen/tools/identify-cpu-fan
+#
+# The probe (tools/probe-cpu-fan) showed the chip is an NCT6799D-R with seven
+# pwm/fan pairs, but not which header the radiator fans hang on: the chip gives
+# no names. This script takes each header to full duty for four seconds so the
+# fan on it is unmistakably loud, prints its speed, and puts everything back.
+# It only ever speeds fans up — cooling is never reduced. The pump is not on
+# any of these headers (it hangs on the DeepCool hub), so this cannot touch it.
+set -u
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "Run it with sudo:  sudo $0" >&2
+    exit 1
+fi
+
+echo "== loading nct6775"
+if ! modprobe nct6775; then
+    echo "modprobe nct6775 failed" >&2
+    exit 1
+fi
+sleep 1
+
+chip=""
+for h in /sys/class/hwmon/hwmon*; do
+    if [ "$(cat "$h/name" 2>/dev/null)" = "nct6799" ]; then
+        chip="$h"
+        break
+    fi
+done
+if [ -z "$chip" ]; then
+    echo "no nct6799 chip found after loading the driver" >&2
+    modprobe -r nct6775 2>/dev/null
+    exit 1
+fi
+echo "chip: $chip ($(cat "$chip/name"))"
+
+# put the header under test back the way it was even if the script is stopped halfway
+restoring_index=""
+restoring_pwm=""
+restoring_enable=""
+cleanup() {
+    if [ -n "$restoring_index" ]; then
+        echo "$restoring_pwm" > "$chip/pwm$restoring_index" 2>/dev/null
+        echo "$restoring_enable" > "$chip/pwm${restoring_index}_enable" 2>/dev/null
+    fi
+    modprobe -r nct6775 2>/dev/null
+}
+trap cleanup EXIT INT TERM
+
+echo
+echo "Each fan header goes to 100 % for four seconds; listen which physical fan"
+echo "roars, and note the header number. Everything is restored after each test."
+echo
+for index in 1 2 3 4 5 6 7; do
+    pwm="$chip/pwm$index"
+    enable="$chip/pwm${index}_enable"
+    fan="$chip/fan${index}_input"
+    [ -e "$pwm" ] || continue
+    old_pwm="$(cat "$pwm")"
+    old_enable="$(cat "$enable")"
+    before="$(cat "$fan" 2>/dev/null || echo 0)"
+    if [ "${old_pwm:-0}" -ge 250 ]; then
+        printf 'fan%-2s: already at full duty, %s rpm — its fan is the loud one right now\n' \
+            "$index" "${before:-?}"
+        continue
+    fi
+    restoring_index="$index"
+    restoring_pwm="$old_pwm"
+    restoring_enable="$old_enable"
+    echo 1 > "$enable"                    # manual duty, so our value is honoured
+    echo 255 > "$pwm"
+    sleep 4
+    after="$(cat "$fan" 2>/dev/null || echo 0)"
+    readback="$(cat "$pwm" 2>/dev/null || echo '?')"
+    printf 'fan%-2s: %s -> %s rpm   (duty %s -> 255, read back %s)\n' \
+        "$index" "${before:-?}" "${after:-?}" "$old_pwm" "$readback"
+    echo "$old_pwm" > "$pwm"              # back to the BIOS's own duty first...
+    echo "$old_enable" > "$enable"        # ...then back to BIOS control itself
+    restoring_index=""
+    sleep 3                               # let the fan settle before the next one
+done
+
+echo
+echo "Done: every header is back under BIOS control exactly as it was,"
+echo "and the driver is unloaded again."
+echo
+echo "Now note which physical fan you heard for each header that roared"
+echo "(radiator fans, front/rear case fans, something small and fast), and"
+echo "paste this whole output together with your notes into the chat."

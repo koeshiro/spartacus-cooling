@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Is the CPU_FAN header of the motherboard reachable from Linux? (Stage 2 of the cooler work.)
+#
+#     sudo ~/.local/share/spartacus-screen/tools/probe-cpu-fan
+#
+# The radiator fans hang on CPU_FAN and the BIOS controls them today. To take
+# them over, a driver for the board's Super I/O chip has to expose a pwm node
+# for that header. This loads the usual suspect (nct6775) for a moment, shows
+# what it found, and unloads it again. Nothing stays behind: no module at boot,
+# no file anywhere; the kernel log is only read, never cleared.
+set -u
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "Run it with sudo:  sudo $0" >&2
+    exit 1
+fi
+
+echo "== board"
+for field in board_vendor board_name bios_version; do
+    printf '%-14s %s\n' "$field" "$(cat "/sys/class/dmi/id/$field" 2>/dev/null)"
+done
+printf '%-14s %s\n' kernel "$(uname -r)"
+
+# the Super I/O chip as the kernel sees it (the board's own driver, when there is one)
+echo
+echo "== hardware monitoring chips before"
+before="$(for h in /sys/class/hwmon/hwmon*; do printf '%s=%s ' "${h##*/}" "$(cat "$h/name" 2>/dev/null)"; done)"
+echo "${before% }"
+
+log_lines=$(dmesg | wc -l)
+echo
+echo "== loading nct6775"
+if modprobe nct6775 2>/tmp/probe-cpu-fan.modprobe; then
+    echo "loaded"
+    trap 'modprobe -r nct6775 2>/dev/null' EXIT
+else
+    echo "modprobe failed:"
+    sed 's/^/    /' /tmp/probe-cpu-fan.modprobe
+    rm -f /tmp/probe-cpu-fan.modprobe
+fi
+sleep 1
+
+echo
+echo "== what the kernel said about it"
+dmesg | tail -n "+$((log_lines + 1))" | sed 's/^/    /'
+
+echo
+echo "== hardware monitoring chips now"
+fresh=""
+for h in /sys/class/hwmon/hwmon*; do
+    name="$(cat "$h/name" 2>/dev/null)"
+    case " $before " in
+        *" ${h##*/}=$name "*) ;;
+        *) fresh="$fresh $h" ;;
+    esac
+done
+for h in /sys/class/hwmon/hwmon*; do
+    name="$(cat "$h/name" 2>/dev/null)"
+    case " $fresh " in
+        *" $h "*) printf '%-16s %s   <- new\n' "${h##*/}" "$name" ;;
+        *) printf '%-16s %s\n' "${h##*/}" "$name" ;;
+    esac
+done
+
+for h in $fresh; do
+    echo
+    echo "== nodes of $h ($(cat "$h/name"))"
+    for index in $(ls "$h" | sed -n 's/^pwm\([0-9]\+\)$/\1/p'); do
+        label="$(cat "$h/fan${index}_label" 2>/dev/null || true)"
+        rpm="$(cat "$h/fan${index}_input" 2>/dev/null || echo '?')"
+        duty="$(cat "$h/pwm${index}" 2>/dev/null || echo '?')"
+        mode="$(cat "$h/pwm${index}_enable" 2>/dev/null || echo '-')"
+        printf 'pwm%s = %s (0..255)   pwm%s_enable = %s   fan%s = %s rpm   %s\n' \
+            "$index" "$duty" "$index" "$mode" "$index" "$rpm" "${label:+($label)}"
+    done
+    for index in $(ls "$h" | sed -n 's/^fan\([0-9]\+\)_input$/\1/p'); do
+        [ -e "$h/pwm$index" ] && continue               # shown with its pwm already
+        label="$(cat "$h/fan${index}_label" 2>/dev/null || true)"
+        rpm="$(cat "$h/fan${index}_input" 2>/dev/null || echo '?')"
+        printf 'fan%s = %s rpm   %s   (speed only: no pwm to drive it with)\n' "$index" "$rpm" "${label:+($label)}"
+    done
+    for index in $(ls "$h" | sed -n 's/^temp\([0-9]\+\)_input$/\1/p'); do
+        label="$(cat "$h/temp${index}_label" 2>/dev/null || echo '?')"
+        value="$(cat "$h/temp${index}_input" 2>/dev/null || echo 0)"
+        printf 'temp%s = %s.%s °C   (%s)\n' "$index" "$((value / 1000))" "$((value % 1000 / 100))" "$label"
+    done
+done
+
+echo
+echo "== what to make of it"
+if [ -d /sys/module/nct6775 ]; then
+    echo "The driver is loaded. Look for a pwm above next to a fan that is labelled like"
+    echo "the CPU header, or that shows the radiator fans' speed: that header can be"
+    echo "driven from Linux. No pwm at all means this board's chip is not supported by it."
+else
+    echo "The driver did not load. If the kernel lines above mention ACPI and a resource"
+    echo "conflict, the firmware locks the chip and the kernel needs the parameter"
+    echo "'acpi_enforce_resources=lax' (a GRUB change and a reboot) before it will try."
+fi
+echo
+echo "Paste the whole output back into the chat."

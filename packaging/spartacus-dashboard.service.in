@@ -1,0 +1,10 @@
+[Unit]
+Description=DeepCool SPARTACUS screen: dashboard, control page and API
+
+[Service]
+ExecStart=@DIR@/spartacus serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
